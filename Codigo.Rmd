@@ -1,0 +1,1194 @@
+---
+title: "Anexo"
+author: ""
+date: ""
+output:
+  pdf_document:
+    toc: true
+    latex_engine: xelatex
+    number_sections: false
+    keep_tex: true
+  html_document:
+    toc: false
+    df_print: paged
+lang: es
+header-includes:
+- \usepackage{fvextra}
+- \DefineVerbatimEnvironment{Highlighting}{Verbatim}{breaklines,commandchars=\\\{\}}
+- \RecustomVerbatimEnvironment{verbatim}{Verbatim}{ showspaces = false, showtabs =
+  false, breaksymbolleft={}, breaklines }
+editor: source
+execute:
+  error: true
+---
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+options(warn = -1)
+```
+\newpage
+## Limpienza de datos
+Comenzaremos haciendo un proceso de ETL. De esa forma corregiremos ciertos defectos del dataset para un buen funcionamiento. Este se divirá en varias en dos etapas:
+
+1) Extacción
+```{r}
+library(readr)      
+library(data.table) 
+
+covid_data <- fread("compact.csv")  
+dim(covid_data)  
+```
+Del dataset original encontramos que tiene una dimensión de 523599 x 61.
+
+2) Transformación
+
+Comenzaremos haciendo una exploración inicial.
+```{r}
+str(covid_data)         
+summary(covid_data)     
+colnames(covid_data)    
+```
+Tras observar los distintos valores y variables comenzaremos haciendo una limpieza de datos que consistirá en:
+
+- Espacio sin nombre.
+- Eliminar duplicados.
+- Fuera de rango, es decir, 01/01/2020 y 31/12/2024.
+```{r}
+library(dplyr, warn.conflicts = FALSE)
+library(lubridate, warn.conflicts = FALSE)
+
+covid_clean <- covid_data %>%
+  rename_with(~ gsub(" ", "_", .x)) %>%           
+  distinct() %>%                                  
+  mutate(date = as.Date(date, format = "%Y-%m-%d")) %>% 
+  filter(date >= as.Date("2019-01-01") & date <= as.Date("2024-12-31"))
+```
+Vamos a calcular las columnas eliminadas:
+```{r}
+n_filas_ini <- nrow(covid_data)
+n_cols_ini  <- ncol(covid_data)
+
+filas_dup <- n_filas_ini - nrow(distinct(covid_data %>% rename_with(~ gsub(" ", "_", .x))))
+filas_fuera_rango <- nrow(distinct(covid_data %>% rename_with(~ gsub(" ", "_", .x)))) - nrow(covid_clean)
+cat("Filas eliminadas por duplicados:", filas_dup, "\n")
+cat("Filas eliminadas fuera de rango:", filas_fuera_rango)
+```
+En esta primera criba hemos obtenido una limpieza de 56877 observaciones del dataset. El segundo paso será elimnar del dataset aquellas observaciones que toma el dataset como países pero que no lo son.
+```{r}
+non_countries <- c("Africa", "Asia", "Asia excl. China", "Europe", "European Union (27)",
+  "High-income countries", "Low-income countries", "Lower-middle-income countries",
+  "North America", "Oceania", "South America", "Upper-middle-income countries",
+  "World", "World excl. China", "World excl. China and South Korea",
+  "World excl. China, South Korea, Japan and Singapore",
+  "Summer Olympics 2020", "Winter Olympics 2022")
+
+covid_clean <- covid_clean %>%
+  filter(!country %in% non_countries)
+```
+A continuación seguiremos la limpieza eliminando los valores NA. Comenzaremos con aquellas variables que superen el 90%.
+```{r}
+na_perc <- sapply(covid_clean, function(x) mean(is.na(x)) * 100)
+covid_clean <- covid_clean %>% select(where(~ mean(is.na(.)) < 0.9))
+cols_90 <- (na_perc[na_perc > 90])
+cols_90 <- sort(cols_90, decreasing = TRUE)
+cols_90
+```
+Ahora veremos que variables albergan entre un 89% y 70% de NA, y estudiaremos hasta que punto son relevantes para nuestro estudio.
+```{r}
+na_70_89 <- na_perc[na_perc >= 70 & na_perc <= 89]
+na_70_89 <- sort(na_70_89, decreasing = TRUE)
+na_70_89
+```
+Finalmente, borraremos las siguientes columnas:
+```{r}
+cols_remove <- c("new_tests_smoothed_per_thousand")
+covid_cleaned <- covid_clean[, !..cols_remove]
+covid_clean_NA <- length(cols_remove)+length(cols_90)
+cat("Columnas eliminadas por NA:", covid_clean_NA)
+```
+Tras la limpieza de NaN hemos suprimido un total de 16 columnas
+
+Como conlcusión de este proceso de limpieza observaremos las dimensiones que obtenemos del dataset resultante.
+```{r}
+dim(covid_cleaned)
+```
+\newpage
+## Preparación del dataset objetivo
+El objetivo de nuestro TFM es el estudio de la influencia de las variables socioeconomicas en las olas del covid. Es por ello que nos debemos de centrar sólo y exclusivamente en aquellas que nos ayuden a explicar la realidad social y economica de un país. A ellas se le deben sumar aquellas variables asociadas con el covid acerca de la incidencia y letalidad. Es por ello que nos queda un dataset de las siguientes dimensiones.
+```{r}
+vars_socio <- c("gdp_per_capita",
+                "extreme_poverty",
+                "hospital_beds_per_thousand",
+                "median_age",
+                "population_density")
+
+vars_covid <- c("total_cases_per_million",
+                "total_deaths_per_million",
+                "people_vaccinated_per_hundred",
+                "country")
+
+df_model_country <- covid_cleaned %>%
+  group_by(country) %>%
+  summarise(
+    gdp_per_capita = if (all(is.na(gdp_per_capita))) NA_real_ else mean(gdp_per_capita, na.rm = TRUE),
+    extreme_poverty = if (all(is.na(extreme_poverty))) NA_real_ else mean(extreme_poverty, na.rm = TRUE),
+    hospital_beds_per_thousand = if (all(is.na(hospital_beds_per_thousand))) NA_real_ else mean(hospital_beds_per_thousand, na.rm = TRUE),
+    median_age = if (all(is.na(median_age))) NA_real_ else mean(median_age, na.rm = TRUE),
+    population_density = if (all(is.na(population_density))) NA_real_ else mean(population_density, na.rm = TRUE),
+    total_cases_per_million = if (all(is.na(total_cases_per_million))) NA_real_ else max(total_cases_per_million, na.rm = TRUE),
+    total_deaths_per_million = if (all(is.na(total_deaths_per_million))) NA_real_ else max(total_deaths_per_million, na.rm = TRUE),
+    people_vaccinated_per_hundred = if (all(is.na(people_vaccinated_per_hundred))) NA_real_ else max(people_vaccinated_per_hundred, na.rm = TRUE),
+    .groups = "drop")
+
+df_model_country <- df_model_country %>%
+  mutate(across(all_of(vars_socio), ~ ifelse(is.na(.), mean(., na.rm = TRUE), .)))
+
+dim(df_model_country)
+```
+Comenzaremos a realiazar un análisis de componentes principales a las variables explicativas, con el fin de reducir la correlación y hacer más cómodo el proceso. Para ello debemos realizar una estandariación. Previamente, haremos un estudio de los _outliers_ para saber que tipo de normalización utilizar.
+```{r}
+par(mfrow=c(2,3))
+for (var in vars_socio) {
+  boxplot(df_model_country[[var]], main = var)
+}
+par(mfrow=c(1,1)) 
+
+detect_outliers <- function(x) {
+  Q1 <- quantile(x, 0.25, na.rm=TRUE)
+  Q3 <- quantile(x, 0.75, na.rm=TRUE)
+  IQR <- Q3 - Q1
+  which(x < (Q1 - 1.5*IQR) | x > (Q3 + 1.5*IQR))
+}
+
+outliers_count <- sapply(vars_socio, function(v) {
+  idx <- detect_outliers(df_model_country[[v]])
+  length(idx)
+})
+
+outliers_count
+```
+Observado el bajo nivel de _outliers_ optamos por una estandarización z-score. De esta forma ya podemos estandarizar y realizar el PCA.
+```{r}
+library(FactoMineR)
+library(factoextra)
+
+df_socio_scaled <- scale(df_model_country[, vars_socio])
+PCA <- PCA(df_socio_scaled, graph = FALSE)
+
+fviz_eig(PCA, addlabels = TRUE)+
+  labs(title = " ", y="Porcentaje de las variables explicadas",x="Dimensiones")
+```
+Para apoyar el gráfico calcularemos los _eigenvalues_, donde veremos de una forma más exacta la varianza de cad dimensión.
+```{r}
+eigenvalues <- get_eigenvalue(PCA)
+eigenvalues
+```
+Observamos que PC1 ostenta el 46,7% de la varabilidad explicativa del dataset, mientras que PC2 y PC3 el 20,5% y el 15,4% respectivamente. Estas tres dimensiones superan el 80%, por lo que partiendo únicamente de estas tres asumiremos la variablidad del dataset.
+
+A continuación estudiaremos las cargas de cada variable explicativa en cada dimensión.
+```{r}
+round(PCA$var$coord, 2)
+```
+Es por ello que:
+
+- Dimensión 1: se explica con _median_age_, _gdp_per_capita_ y _extreme_poverty_.
+```{r}
+fviz_contrib(PCA, choice = "var", axes = 1, top = Inf, fill = "steelblue") +
+  labs(title = "", y="Contribuciones (%)")
+```
+- Dimensión 2: se explica con _population_density_.
+```{r}
+fviz_contrib(PCA, choice = "var", axes = 2, top = Inf, fill = "tomato") +
+  labs(title = "", y="Contribuciones (%)")
+```
+- Dimensión 3: se explica con _hospital_beds_per_thousand_
+```{r}
+fviz_contrib(PCA, choice = "var", axes = 3, top = Inf, fill = "seagreen") +
+  labs(title = "", y="Contribuciones (%)")
+```
+Teniendo encuenta estas dimensiones, cambiaremos las antiguas variables explicativas por las dimensiones actuales.
+```{r}
+pcs <- as.data.frame(PCA$ind$coord[, 1:3])
+colnames(pcs) <- c("PC1","PC2","PC3")
+
+df_model_final <- cbind(
+  country = df_model_country$country,
+  total_cases_per_million = df_model_country$total_cases_per_million,
+  people_vaccinated_per_hundred = df_model_country$people_vaccinated_per_hundred,
+  total_deaths_per_million = df_model_country$total_deaths_per_million,
+  pcs)
+
+dim(df_model_final)
+colnames(df_model_final)
+```
+\newpage
+## Análisis _clustering_
+Comenzaremos haciendo un estudio para observar si hay algún país con valores atípicos y así desecharlo del estudio de clusters.
+```{r}
+df_outliers_paises <- df_model_final
+
+df_outliers_paises$z_PC1 <- scale(df_outliers_paises$PC1)
+df_outliers_paises$z_PC2 <- scale(df_outliers_paises$PC2)
+df_outliers_paises$z_PC3 <- scale(df_outliers_paises$PC3)
+
+outliers_z <- subset(df_outliers_paises, abs(z_PC1) > 3 | abs(z_PC2) > 3 | abs(z_PC3) > 3)
+
+outliers_z[, c("country", "z_PC1", "z_PC2","z_PC3")]
+```
+Encontrados esta serie países con valores atípicos procederemos a eliminarlo del dataset con el que trabajaremos, tanto escalado cómo de paises/PCs.
+```{r}
+df_pca_scaled <- df_outliers_paises[, c("z_PC1", "z_PC2", "z_PC3")]
+
+indices_a_eliminar <- c(19, 108, 126, 141, 158, 197, 204)
+df_pca_scaled <- df_pca_scaled[-indices_a_eliminar, ]
+dim(df_pca_scaled)
+
+outliers_countries <- outliers_z$country
+
+df_model_final <- df_model_final[!df_model_final$country %in% outliers_countries,]
+dim(df_model_final)
+```
+Una vez ya limpiado el dataset comenzaremos el análisis de _clustering_. Para ello hemos seleccionado la técnia de de _K-means_. Es por ello que comenzaremos la búsqueda de la _k_ más óptima atendiendo a las métricas.
+```{r}
+fviz_nbclust(df_pca_scaled, kmeans, method = "wss") +
+  labs(title = "", x = "Número de clúster", y = "Suma total dentro del cuadrado de las distancias")
+
+fviz_nbclust(df_pca_scaled, kmeans, method = "silhouette") +
+  labs(title = "", x = "Número de clúster", y = "Anchura promedio de la silueta")
+```
+Observamos que la _k_= 5 es la más óptima. Es por ello que haremos un análisis de 3 clústeres. Previamente calcularemos que _nstart_ es la más óptima para que el algoritmo no caiga en un míninimo local.
+```{r}
+nstart_values <- c(1, 5, 10, 25, 50)
+
+results <- data.frame(nstart = integer(), WSS = numeric())
+
+for (n in nstart_values) {
+  set.seed(123) 
+  kmeans_res <- kmeans(df_pca_scaled, centers = 4, nstart = n)
+  results <- rbind(results, data.frame(nstart = n, WSS = kmeans_res$tot.withinss))
+}
+
+results
+```
+Como observamos, a partir de _nstart_ = 5 se estabiliza, por lo que es suficiente con dicho valor.
+```{r}
+set.seed(123)
+kmeans_res <- kmeans(df_pca_scaled, centers = 5, nstart = 5)
+df_model_final$cluster <- factor(kmeans_res$cluster)
+
+print(table(df_model_final$cluster))
+```
+De esta forma quedaría nuestro gráfico bivariante
+```{r}
+library(ggplot2)
+library(ggrepel)
+
+df_model_final$cluster <- factor(df_model_final$cluster,
+                                 levels = c(1, 2, 3, 4, 5),
+                                 labels = c("Clúster 1", "Clúster 2", "Clúster 3","Clúster 4","Clúster 5"))
+
+ggplot(df_model_final, aes(x = PC1, y = PC2, color = cluster)) +
+  geom_text_repel(aes(label = country), size = 2, max.overlaps = 100, segment.color = NA) +
+  scale_color_manual(values = c("#F8766D", "#C77CFF", "#56B4E9", "#00BA38", "#E69F00")) +
+  theme_minimal() +
+  labs(title = "",
+       x = "PC1",
+       y = "PC2",
+       color = NULL) +
+  theme(
+    legend.position = "right",
+    legend.title = element_text(size = 12),
+    legend.text = element_text(size = 10),
+    plot.title = element_text(hjust = 0.5)
+  )
+```
+Otra forma de visualizarlo, será a través de un mapa global. Pero primero actualizaremos los nombre ya que no coinciden el de nuestro dataset con el de la libreria. Buscaremos dichos nombres.
+```{r}
+library(sf)
+library(rnaturalearth)
+library(stringi)
+
+world <- ne_countries(scale = "medium", returnclass = "sf")
+
+setdiff(df_model_final$country, world$name)
+```
+Una vez ubicados los actualizamos haremos:
+
+- Unificamos los nombres del dataset y la libreria
+```{r}
+df_model_final$country <- trimws(df_model_final$country)
+
+df_model_final$country <- recode(df_model_final$country,
+   "Bosnia and Herzegovina" = "Bosnia and Herzegovina",
+  "Central African Republic" = "Central African Rep.",
+  "Dominican Republic" = "Dominican Rep.",
+  "Eswatini" = "Swaziland",
+  "Sao Tome and Principe" = "São Tomé and Príncipe",
+  "Solomon Islands" = "Solomon Is.",
+  "United States" = "United States of America",
+  "Cote d'Ivoire" = "Ivory Coast",
+  "Democratic Republic of Congo" = "Dem. Rep. Congo",
+  "Curacao" = "Curaçao",
+  "Micronesia (country)" = "Micronesia",
+  "Cape Verde" = "Cabo Verde",
+  "Cayman Islands" = "Cayman Is.",
+  "Cook Islands" = "Cook Is.",
+  "Equatorial Guinea" = "Eq. Guinea",
+  "Falkland Islands" = "Falkland Is.",
+  "Faroe Islands" = "Faeroe Is.",
+  "French Guiana" = "Fr. Guiana",
+  "French Polynesia" = "Fr. Polynesia",
+  "Guadeloupe" = "Guadeloupe",
+  "Mayotte" = "Mayotte",
+  "Martinique" = "Martinique",
+  "Marshall Islands" = "Marshall Is.",
+  "Northern Mariana Islands" = "N. Mariana Is.",
+  "Reunion" = "Réunion",
+  "Saint Kitts and Nevis" = "St. Kitts and Nevis",
+  "Saint Vincent and the Grenadines" = "St. Vin. and Gren.",
+  "Saint Barthelemy" = "St. Barthélemy",
+  "Saint Pierre and Miquelon" = "St. Pierre and Miquelon",
+  "Saint Martin (French part)" = "St-Martin",
+  "Sint Maarten (Dutch part)" = "Sint Maarten",
+  "Turks and Caicos Islands" = "Turks and Caicos Is.",
+  "United States Virgin Islands" = "U.S. Virgin Islands",
+  "Gibraltar" = "Gibraltar",
+  "Tokelau" = "Tokelau",
+  "Wallis and Futuna" = "Wallis and Futuna Is.")
+```
+- Eliminamos los territorios no reconocidos
+```{r}
+non_recognized <- c("Pitcairn", "Transnistria", "Western Sahara")
+
+df_model_final <- df_model_final[!df_model_final$country %in% non_recognized, ]
+```
+- Nombres sin acento
+```{r}
+df_model_final$country_norm <- stri_trans_general(df_model_final$country, "Latin-ASCII")
+world$name_norm <- stri_trans_general(world$name, "Latin-ASCII")
+```
+
+```{r}
+setdiff(df_model_final$country, world$name)
+```
+Vemos que aun nos siguen quedando 21 nombres a actualizar por cuestiones de acento, actualizaciones no encontradas...Una vez realizados está unificación de nombres observaremos cuantos paises estudi tienen asociado un clúster.
+```{r}
+table(is.na(df_model_final$cluster))
+```
+
+
+```{r}
+df_model_final$country <- as.character(df_model_final$country)
+
+world_clustered <- world %>%
+  left_join(df_model_final, by = c("name" = "country"))
+
+ggplot(data = world_clustered) +
+  geom_sf(aes(fill = cluster), color = "gray60") +
+  scale_fill_manual(values = c("#003366", "#005B8F", "#338BCC", "#66AEDD","#99D1F1"),
+                    guide = guide_legend(title = NULL)) +
+  theme_minimal() +
+  labs(title = "",
+       color=NULL)
+```
+El siguiente paso será obsevar la evolución diaria de clúster a nivel de incidencia y letalidad.
+En este paso dejaremos a un lado el clúster 4 debido a sus condiciones especificas de población que la hacen imposible de compararse con el resto. Es por ello que obtenemos la evolución de casos de los clúster.
+```{r}
+covid_cleaned %>%
+  inner_join(df_model_final %>% select(country, cluster), by = "country") %>%
+  group_by(date, cluster) %>%
+  summarise(
+    casos_diarios = mean(new_cases_per_million, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  ggplot(aes(x = date, y = casos_diarios, color = factor(cluster))) +
+  geom_line(linewidth = 0.5, alpha = 0.8) +  
+  labs(
+    title = "",
+    x = "Años",
+    y = "Casos por millón",
+    color = NULL
+  ) +
+  theme_minimal() +
+  scale_color_manual(
+    values = c(
+      "Clúster 1" = "#F8766D",   
+      "Clúster 2" = "#C77CFF",   
+      "Clúster 3" = "#56B4E9",   
+      "Clúster 4" = "#00BA38",
+      "Clúster 5" = "#E69F00"
+    )
+  )
+```
+Evolución de muertes en los clúster.
+```{r}
+covid_cleaned %>%
+  inner_join(df_model_final %>% select(country, cluster), by = "country") %>%
+  group_by(date, cluster) %>%
+  summarise(
+    muertes_diarias = mean(new_deaths_per_million, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+
+ggplot(aes(x = date, y = muertes_diarias, color = factor(cluster))) +
+  geom_line(linewidth = 1, alpha = 0.8) +  
+  labs(
+    title = " ",
+    x = "Años",
+    y = "Muertes por millón",
+    color = NULL
+  ) +
+  theme_minimal() +
+  scale_color_manual(
+    values = c(
+      "Clúster 1" = "#F8766D",   
+      "Clúster 2" = "#C77CFF",   
+      "Clúster 3" = "#56B4E9",   
+      "Clúster 4" = "#00BA38",
+      "Clúster 5" = "#E69F00"
+    )
+  )
+```
+Ahora graficaremos no la evolución, sino: la incidencia, mortalidad y vacunación, acumulada. Atendiendo de una manera fideligna a la naturaleza propia de los datos.
+```{r}
+covid_cleaned %>%
+  inner_join(df_model_final %>% select(country, cluster), by = "country") %>%
+  group_by(date, cluster) %>%
+  summarise(
+    total_cases_medios = mean(total_cases_per_million, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  filter(!is.na(total_cases_medios), is.finite(total_cases_medios)) %>%
+
+ggplot(aes(x = date, y = total_cases_medios, color = factor(cluster))) +
+  geom_line(size = 1.2) +
+  scale_color_manual(
+    values = c(
+      "Clúster 1" = "#F8766D",   
+      "Clúster 2" = "#C77CFF",   
+      "Clúster 3" = "#56B4E9",   
+      "Clúster 4" = "#00BA38",
+      "Clúster 5" = "#E69F00"
+    )
+  ) +
+  labs(
+    title = " ",
+    x = "Fecha",
+    y = "Casos acumulados por millón",
+    color = NULL
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "right",
+    legend.text = element_text(size = 10),
+    plot.title = element_text(hjust = 0.5)
+  )
+```
+
+```{r}
+covid_cleaned %>%
+  inner_join(df_model_final %>% select(country, cluster), by = "country") %>%
+  group_by(date, cluster) %>%
+  summarise(
+    total_deaths_medios = mean(total_deaths_per_million, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  filter(!is.na(total_deaths_medios), is.finite(total_deaths_medios)) %>%
+  ggplot(aes(x = date, y = total_deaths_medios, color = factor(cluster))) +
+  geom_line(size = 1.2) +
+  scale_color_manual(
+    values = c(
+      "Clúster 1" = "#F8766D",   
+      "Clúster 2" = "#C77CFF",   
+      "Clúster 3" = "#56B4E9",   
+      "Clúster 4" = "#00BA38",
+      "Clúster 5" = "#E69F00"
+    )
+  ) +
+  labs(
+    title = " ",
+    x = "Fecha",
+    y = "Muertes acumuladas por millón",
+    color = NULL
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "right",
+    legend.text = element_text(size = 10),
+    plot.title = element_text(hjust = 0.5)
+  )
+```
+
+```{r}
+covid_cleaned %>%
+  inner_join(df_model_final %>% select(country, cluster), by = "country") %>%
+  group_by(date, cluster) %>%
+  summarise(
+    vacunacion_media = mean(people_vaccinated_per_hundred, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  filter(!is.na(vacunacion_media), is.finite(vacunacion_media)) %>%
+  ggplot(aes(x = date, y = vacunacion_media, color = factor(cluster))) +
+  geom_smooth(se = FALSE, span = 0.2, size = 1.2) +  
+  scale_color_manual(
+    values = c(
+      "Clúster 1" = "#F8766D",   
+      "Clúster 2" = "#C77CFF",   
+      "Clúster 3" = "#56B4E9",   
+      "Clúster 4" = "#00BA38",
+      "Clúster 5" = "#E69F00"
+    )
+  ) +
+  labs(
+    title = "",
+    x = "Fecha",
+    y = "Vacunación por millón",
+    color = NULL
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "right",
+    legend.text = element_text(size = 10),
+    plot.title = element_text(hjust = 0.5)
+  )
+```
+Una vez generado los tres gráficos principales, pasaremos a generar los gráficos de las mismas variables pero de cada clúster. 
+```{r}
+covid_cleaned %>%
+  inner_join(df_model_final %>% select(country, cluster), by = "country") %>%
+  filter(cluster == "Clúster 1") %>%
+  group_by(date) %>%
+  summarise(
+    total_cases_medios = mean(total_cases_per_million, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  filter(!is.na(total_cases_medios), is.finite(total_cases_medios)) %>%
+  ggplot(aes(x = date, y = total_cases_medios)) +
+  geom_line(color = "steelblue", size = 1.2) +
+  labs(
+    title = "",
+    x = "Fecha",
+    y = "Casos por millón"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+covid_cleaned %>%
+  inner_join(df_model_final %>% select(country, cluster), by = "country") %>%
+  filter(cluster == "Clúster 1") %>%
+  group_by(date) %>%
+  summarise(
+    total_deaths_medios = mean(total_deaths_per_million, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  filter(!is.na(total_deaths_medios), is.finite(total_deaths_medios)) %>%
+  ggplot(aes(x = date, y = total_deaths_medios)) +
+  geom_line(color = "red", size = 1.2) +
+  labs(
+    title = "",
+    x = "Fecha",
+    y = "Casos por millón"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+covid_cleaned %>%
+  inner_join(df_model_final %>% select(country, cluster), by = "country") %>%
+  filter(cluster == "Clúster 1") %>%
+  group_by(date) %>%
+  summarise(
+    people_vaccinated_media = mean(people_vaccinated_per_hundred, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  filter(!is.na(people_vaccinated_media), is.finite(people_vaccinated_media)) %>%
+  ggplot(aes(x = date, y = people_vaccinated_media)) +
+  geom_line(color = "green", alpha = 0.3) +  
+  geom_smooth(color = "darkgreen", method = "loess", span = 0.2, se = FALSE) +
+  labs(
+    title = " ",
+    x = "Fecha",
+    y = "Personas vacunadas (%)"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+covid_cleaned %>%
+  inner_join(df_model_final %>% select(country, cluster), by = "country") %>%
+  filter(cluster == "Clúster 2") %>%
+  group_by(date) %>%
+  summarise(
+    total_cases_medios = mean(total_cases_per_million, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  filter(!is.na(total_cases_medios), is.finite(total_cases_medios)) %>%
+  ggplot(aes(x = date, y = total_cases_medios)) +
+  geom_line(color = "steelblue", size = 1.2) +
+  labs(
+    title = "",
+    x = "Fecha",
+    y = "Casos por millón"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+covid_cleaned %>%
+  inner_join(df_model_final %>% select(country, cluster), by = "country") %>%
+  filter(cluster == "Clúster 2") %>%
+  group_by(date) %>%
+  summarise(
+    total_deaths_medios = mean(total_deaths_per_million, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  filter(!is.na(total_deaths_medios), is.finite(total_deaths_medios)) %>%
+  ggplot(aes(x = date, y = total_deaths_medios)) +
+  geom_line(color = "red", size = 1.2) +
+  labs(
+    title = " ",
+    x = "Fecha",
+    y = "Casos por millón"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+covid_cleaned %>%
+  inner_join(df_model_final %>% select(country, cluster), by = "country") %>%
+  filter(cluster == "Clúster 2") %>%
+  group_by(date) %>%
+  summarise(
+    people_vaccinated_media = mean(people_vaccinated_per_hundred, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  filter(!is.na(people_vaccinated_media), is.finite(people_vaccinated_media)) %>%
+  ggplot(aes(x = date, y = people_vaccinated_media)) +
+  geom_line(color = "green", alpha = 0.3) +  
+  geom_smooth(color = "darkgreen", method = "loess", span = 0.2, se = FALSE) +
+  labs(
+    title = " ",
+    x = "Fecha",
+    y = "Personas vacunadas (%)"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+covid_cleaned %>%
+  inner_join(df_model_final %>% select(country, cluster), by = "country") %>%
+  filter(cluster == "Clúster 3") %>%  
+  group_by(date) %>%
+  summarise(
+    total_cases_medios = mean(total_cases_per_million, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  filter(!is.na(total_cases_medios), is.finite(total_cases_medios)) %>%
+  ggplot(aes(x = date, y = total_cases_medios)) +
+  geom_line(color = "steelblue", size = 1.2) +
+  labs(
+    title = " ",
+    x = "Fecha",
+    y = "Casos por millón"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+covid_cleaned %>%
+  inner_join(df_model_final %>% select(country, cluster), by = "country") %>%
+  filter(cluster == "Clúster 3") %>%  
+  group_by(date) %>%
+  summarise(
+    total_deaths_medios = mean(total_deaths_per_million, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  filter(!is.na(total_deaths_medios), is.finite(total_deaths_medios)) %>%
+  ggplot(aes(x = date, y = total_deaths_medios)) +
+  geom_line(color = "red", size = 1.2) +
+  labs(
+    title = " ",
+    x = "Fecha",
+    y = "Casos por millón"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+covid_cleaned %>%
+  inner_join(df_model_final %>% select(country, cluster), by = "country") %>%
+  filter(cluster == "Clúster 3") %>%
+  group_by(date) %>%
+  summarise(
+    people_vaccinated_media = mean(people_vaccinated_per_hundred, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  filter(!is.na(people_vaccinated_media), is.finite(people_vaccinated_media)) %>%
+  ggplot(aes(x = date, y = people_vaccinated_media)) +
+  geom_line(color = "green", alpha = 0.3) +  
+  geom_smooth(color = "darkgreen", method = "loess", span = 0.2, se = FALSE) +
+  labs(
+    title = " ",
+    x = "Fecha",
+    y = "Personas vacunadas (%)"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+covid_cleaned %>%
+  inner_join(df_model_final %>% select(country, cluster), by = "country") %>%
+  filter(cluster == "Clúster 4") %>% 
+  group_by(date) %>%
+  summarise(
+    total_cases_medios = mean(total_cases_per_million, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  filter(!is.na(total_cases_medios), is.finite(total_cases_medios)) %>%
+  ggplot(aes(x = date, y = total_cases_medios)) +
+  geom_line(color = "steelblue", size = 1.2) +
+  labs(
+    title = " ",
+    x = "Fecha",
+    y = "Casos por millón"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+covid_cleaned %>%
+  inner_join(df_model_final %>% select(country, cluster), by = "country") %>%
+  filter(cluster == "Clúster 4") %>%  
+  group_by(date) %>%
+  summarise(
+    total_deaths_medios = mean(total_deaths_per_million, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  filter(!is.na(total_deaths_medios), is.finite(total_deaths_medios)) %>%
+  ggplot(aes(x = date, y = total_deaths_medios)) +
+  geom_line(color = "red", size = 1.2) +
+  labs(
+    title = " ",
+    x = "Fecha",
+    y = "Casos por millón"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+covid_cleaned %>%
+  inner_join(df_model_final %>% select(country, cluster), by = "country") %>%
+  filter(cluster == "Clúster 4") %>%
+  group_by(date) %>%
+  summarise(
+    people_vaccinated_media = mean(people_vaccinated_per_hundred, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  filter(!is.na(people_vaccinated_media), is.finite(people_vaccinated_media)) %>%
+  ggplot(aes(x = date, y = people_vaccinated_media)) +
+  geom_line(color = "green", alpha = 0.3) + 
+  geom_smooth(color = "darkgreen", method = "loess", span = 0.2, se = FALSE) +
+  labs(
+    title = " ",
+    x = "Fecha",
+    y = "Personas vacunadas (%)"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+covid_cleaned %>%
+  inner_join(df_model_final %>% select(country, cluster), by = "country") %>%
+  filter(cluster == "Clúster 5") %>% 
+  group_by(date) %>%
+  summarise(
+    total_cases_medios = mean(total_cases_per_million, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  filter(!is.na(total_cases_medios), is.finite(total_cases_medios)) %>%
+  ggplot(aes(x = date, y = total_cases_medios)) +
+  geom_line(color = "steelblue", size = 1.2) +
+  labs(
+    title = " ",
+    x = "Fecha",
+    y = "Casos por millón"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+covid_cleaned %>%
+  inner_join(df_model_final %>% select(country, cluster), by = "country") %>%
+  filter(cluster == "Clúster 5") %>%  
+  group_by(date) %>%
+  summarise(
+    total_deaths_medios = mean(total_deaths_per_million, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  filter(!is.na(total_deaths_medios), is.finite(total_deaths_medios)) %>%
+  ggplot(aes(x = date, y = total_deaths_medios)) +
+  geom_line(color = "red", size = 1.2) +
+  labs(
+    title = " ",
+    x = "Fecha",
+    y = "Casos por millón"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+covid_cleaned %>%
+  inner_join(df_model_final %>% select(country, cluster), by = "country") %>%
+  filter(cluster == "Clúster 5") %>%
+  group_by(date) %>%
+  summarise(
+    people_vaccinated_media = mean(people_vaccinated_per_hundred, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  filter(!is.na(people_vaccinated_media), is.finite(people_vaccinated_media)) %>%
+  ggplot(aes(x = date, y = people_vaccinated_media)) +
+  geom_line(color = "green", alpha = 0.3) +  
+  geom_smooth(color = "darkgreen", method = "loess", span = 0.2, se = FALSE) +
+  labs(
+    title = " ",
+    x = "Fecha",
+    y = "Personas vacunadas (%)"
+  ) +
+  theme_minimal()
+```
+
+\newpage
+## Estudio y detección de olas epidemeológicas por clúster.
+A continuación abordaremos los clusters con la evolución temporal. De esta forma podremos abordar: qué clusters tuvieron más olas de contagio, dónde fue más letal el virus y que clusters vacunaron más.
+```{r}
+library(purrr)
+
+df <- covid_cleaned %>%
+  left_join(df_model_final %>% select(country, cluster), by = "country") %>%
+  mutate(date = as.Date(date)) %>%
+  arrange(cluster, country, date)
+
+df_cluster_semanal <- df %>%
+  filter(!is.na(cluster)) %>%
+  mutate(week_start = floor_date(date, unit = "week")) %>%
+  group_by(cluster, week_start) %>%
+  summarise(weekly_cases = sum(new_cases, na.rm = TRUE), .groups = "drop_last") %>%
+  ungroup()
+
+detectar_maximos_cluster <- function(df_cluster) {
+  n <- nrow(df_cluster)
+  if (n < 30) return(NULL)
+  
+  olas <- vector("list", n)
+  
+  for (i in 16:(n - 14)) {
+    prev_weeks <- df_cluster$weekly_cases[(i - 15):(i - 1)]
+    next_weeks <- df_cluster$weekly_cases[(i + 1):(i + 14)]
+    current <- df_cluster$weekly_cases[i]
+    
+    if (is.na(current) || any(is.na(prev_weeks)) || any(is.na(next_weeks))) next
+    
+    if (current > max(prev_weeks, na.rm = TRUE) &&
+        current > max(next_weeks, na.rm = TRUE)) {
+      olas[[i]] <- tibble(
+        cluster = df_cluster$cluster[1],
+        fecha_inicio = df_cluster$week_start[i],
+        fecha_fin = df_cluster$week_start[i] + days(6),
+        weekly_cases = current
+      )
+    }
+  }
+  
+  olas_df <- bind_rows(olas)
+  if (nrow(olas_df) == 0) return(NULL)
+  
+  max_ola <- max(olas_df$weekly_cases, na.rm = TRUE)
+  umbral <- 0.05 * max_ola
+  
+  olas_df_filtradas <- olas_df %>%
+    arrange(fecha_inicio) %>%
+    mutate(keep = (weekly_cases >= umbral) | (row_number() == 1)) %>%
+    filter(keep) %>%
+    select(-keep)
+  
+  return(olas_df_filtradas)
+}
+
+df_olas_cluster <- df_cluster_semanal %>%
+  split(.$cluster) %>%                    
+  map_dfr(detectar_maximos_cluster) %>%   
+  arrange(cluster, fecha_inicio)
+
+df_olas_cluster
+```
+Para finalizar este apartado, pasaremos a visualizar las olas detectadas por clúster.
+```{r}
+plot_cluster <- "Clúster 1"  
+
+datos_plot <- df_cluster_semanal %>%
+  filter(cluster == plot_cluster)
+
+olas_plot <- df_olas_cluster %>%
+  filter(cluster == plot_cluster)
+
+ggplot(datos_plot, aes(x = week_start, y = weekly_cases)) +
+  geom_line(color = "#2C7BB6", size = 1.2) +  
+  geom_vline(data = olas_plot,
+             aes(xintercept = as.numeric(fecha_inicio)),
+             color = "red", linetype = "dashed", size = 1) +  
+  geom_point(data = olas_plot,
+             aes(x = fecha_inicio, y = weekly_cases),
+             color = "red", size = 3) + 
+  labs(title = "", x = "Semana", y = "Casos semanales") +
+  scale_y_continuous(labels = scales::comma) +
+  theme_minimal(base_size = 14) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+```
+
+```{r}
+plot_cluster <- "Clúster 2"  
+
+datos_plot <- df_cluster_semanal %>%
+  filter(cluster == plot_cluster)
+
+olas_plot <- df_olas_cluster %>%
+  filter(cluster == plot_cluster)
+
+ggplot(datos_plot, aes(x = week_start, y = weekly_cases)) +
+  geom_line(color = "#2C7BB6", size = 1.2) +  
+  geom_vline(data = olas_plot,
+             aes(xintercept = as.numeric(fecha_inicio)),
+             color = "red", linetype = "dashed", size = 1) +  
+  geom_point(data = olas_plot,
+             aes(x = fecha_inicio, y = weekly_cases),
+             color = "red", size = 3) + 
+  labs(title = "", x = "Semana", y = "Casos semanales") +
+  scale_y_continuous(labels = scales::comma) +
+  theme_minimal(base_size = 14) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+```
+
+```{r}
+plot_cluster <- "Clúster 3"  
+
+datos_plot <- df_cluster_semanal %>%
+  filter(cluster == plot_cluster)
+
+olas_plot <- df_olas_cluster %>%
+  filter(cluster == plot_cluster)
+
+ggplot(datos_plot, aes(x = week_start, y = weekly_cases)) +
+  geom_line(color = "#2C7BB6", size = 1.2) +  
+  geom_vline(data = olas_plot,
+             aes(xintercept = as.numeric(fecha_inicio)),
+             color = "red", linetype = "dashed", size = 1) +  
+  geom_point(data = olas_plot,
+             aes(x = fecha_inicio, y = weekly_cases),
+             color = "red", size = 3) + 
+  labs(title = "", x = "Semana", y = "Casos semanales") +
+  scale_y_continuous(labels = scales::comma) +
+  theme_minimal(base_size = 14) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+```
+
+```{r}
+plot_cluster <- "Clúster 4"  
+
+datos_plot <- df_cluster_semanal %>%
+  filter(cluster == plot_cluster)
+
+olas_plot <- df_olas_cluster %>%
+  filter(cluster == plot_cluster)
+
+ggplot(datos_plot, aes(x = week_start, y = weekly_cases)) +
+  geom_line(color = "#2C7BB6", size = 1.2) +  
+  geom_vline(data = olas_plot,
+             aes(xintercept = as.numeric(fecha_inicio)),
+             color = "red", linetype = "dashed", size = 1) +  
+  geom_point(data = olas_plot,
+             aes(x = fecha_inicio, y = weekly_cases),
+             color = "red", size = 3) + 
+  labs(title = "", x = "Semana", y = "Casos semanales") +
+  scale_y_continuous(labels = scales::comma) +
+  theme_minimal(base_size = 14) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+```
+```{r}
+plot_cluster <- "Clúster 5"  
+
+datos_plot <- df_cluster_semanal %>%
+  filter(cluster == plot_cluster)
+
+olas_plot <- df_olas_cluster %>%
+  filter(cluster == plot_cluster)
+
+ggplot(datos_plot, aes(x = week_start, y = weekly_cases)) +
+  geom_line(color = "#2C7BB6", size = 1.2) +  
+  geom_vline(data = olas_plot,
+             aes(xintercept = as.numeric(fecha_inicio)),
+             color = "red", linetype = "dashed", size = 1) +  
+  geom_point(data = olas_plot,
+             aes(x = fecha_inicio, y = weekly_cases),
+             color = "red", size = 3) + 
+  labs(title = "", x = "Semana", y = "Casos semanales") +
+  scale_y_continuous(labels = scales::comma) +
+  theme_minimal(base_size = 14) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+```
+
+\newpage
+## Correlación de coeficientes en clúster
+Lo que realizaremos es capturar el efecto de las componentes principales de cada clúster.
+```{r}
+df_olas_pca <- df_olas_cluster %>%
+  left_join(
+    df_model_final %>%
+      select(cluster, PC1, PC2, PC3),
+    by = "cluster")
+
+df_olas_influencia <- df_olas_pca %>%
+  mutate(
+    PC1_influencia = PC1 * weekly_cases,
+    PC2_influencia = PC2 * weekly_cases,
+    PC3_influencia = PC3 * weekly_cases)
+
+df_olas_influencia
+```
+A continuación pasaremos a observar la influencia de los clúster a lo largo de la pandemia visto a través de dos tipos de gráficos. 
+
+- Gráfico de líneas con barras de error y puntos superpuestos.
+
+```{r}
+ggplot(df_olas_influencia %>% filter(cluster == "Clúster 1"), 
+       aes(x = fecha_inicio)) +
+  geom_line(aes(y = PC1_influencia, color = "PC1")) +
+  geom_line(aes(y = PC2_influencia, color = "PC2")) +
+  geom_line(aes(y = PC3_influencia, color = "PC3")) +
+  geom_point(aes(y = weekly_cases), color = "black") +
+  labs(title = "", x = "Fecha inicio ola", y = "Contribución / Casos",color = "Dimensiones") +
+  theme_minimal()
+```
+
+```{r}
+ggplot(df_olas_influencia %>% filter(cluster == "Clúster 2"), 
+       aes(x = fecha_inicio)) +
+  geom_line(aes(y = PC1_influencia, color = "PC1")) +
+  geom_line(aes(y = PC2_influencia, color = "PC2")) +
+  geom_line(aes(y = PC3_influencia, color = "PC3")) +
+  geom_point(aes(y = weekly_cases), color = "black") +
+  labs(title = "", x = "Fecha inicio ola", y = "Contribución / Casos",color = "Dimensiones") +
+  theme_minimal()
+```
+
+```{r}
+ggplot(df_olas_influencia %>% filter(cluster == "Clúster 3"), 
+       aes(x = fecha_inicio)) +
+  geom_line(aes(y = PC1_influencia, color = "PC1")) +
+  geom_line(aes(y = PC2_influencia, color = "PC2")) +
+  geom_line(aes(y = PC3_influencia, color = "PC3")) +
+  geom_point(aes(y = weekly_cases), color = "black") +
+  labs(title = "", x = "Fecha inicio ola", y = "Contribución / Casos",color = "Dimensiones") +
+  theme_minimal()
+```
+
+```{r}
+ggplot(df_olas_influencia %>% filter(cluster == "Clúster 4"), 
+       aes(x = fecha_inicio)) +
+  geom_line(aes(y = PC1_influencia, color = "PC1")) +
+  geom_line(aes(y = PC2_influencia, color = "PC2")) +
+  geom_line(aes(y = PC3_influencia, color = "PC3")) +
+  geom_point(aes(y = weekly_cases), color = "black") +
+  labs(title = "", x = "Fecha inicio ola", y = "Contribución / Casos",color = "Dimensiones") +
+  theme_minimal()
+```
+
+```{r}
+ggplot(df_olas_influencia %>% filter(cluster == "Clúster 5"), 
+       aes(x = fecha_inicio)) +
+  geom_line(aes(y = PC1_influencia, color = "PC1")) +
+  geom_line(aes(y = PC2_influencia, color = "PC2")) +
+  geom_line(aes(y = PC3_influencia, color = "PC3")) +
+  geom_point(aes(y = weekly_cases), color = "black") +
+  labs(title = "", x = "Fecha inicio ola", y = "Contribución / Casos",color = "Dimensiones") +
+  theme_minimal()
+```
+
+- Gráfico de araña
+
+```{r}
+library(fmsb)
+
+df_radar <- df_olas_influencia %>%
+  group_by(cluster) %>%
+  summarise(
+    PC1 = mean(PC1_influencia, na.rm = TRUE),
+    PC2 = mean(PC2_influencia, na.rm = TRUE),
+    PC3 = mean(PC3_influencia, na.rm = TRUE)
+  )
+
+df_radar_scaled <- df_radar %>%
+  mutate(across(starts_with("PC"), abs)) %>%  
+  rowwise() %>%
+  mutate(suma = sum(c_across(PC1:PC3))) %>%
+  mutate(across(PC1:PC3, ~ .x / suma)) %>%  
+  ungroup() %>%
+  select(cluster, PC1, PC2, PC3)
+
+plot_radar_cluster <- function(cluster_name, data) {
+  data_cluster <- data %>%
+    filter(cluster == cluster_name) %>%
+    select(PC1, PC2, PC3)
+
+  if (nrow(data_cluster) == 0) {
+    warning(paste("Clúster", cluster_name, "no encontrado."))
+    return(NULL)
+  }
+
+  data_radar <- rbind(
+    c(1, 1, 1),         # máximo
+    c(0, 0, 0),         # mínimo
+    data_cluster
+  )
+  
+  radarchart(
+    data_radar,
+    axistype = 1,
+    pcol = "darkgreen",
+    pfcol = rgb(0, 0.5, 0, 0.3),
+    plwd = 2,
+    cglcol = "grey",
+    cglty = 1,
+    axislabcol = "grey30",
+    caxislabels = rep("", 5),
+    cglwd = 0.8,
+    vlcex = 1.1,
+    title = " "
+  )
+}
+
+plot_radar_cluster("Clúster 1", df_radar_scaled)
+
+plot_radar_cluster("Clúster 2", df_radar_scaled)
+
+plot_radar_cluster("Clúster 3", df_radar_scaled)
+
+plot_radar_cluster("Clúster 4", df_radar_scaled)
+
+plot_radar_cluster("Clúster 5", df_radar_scaled)
+```
+
